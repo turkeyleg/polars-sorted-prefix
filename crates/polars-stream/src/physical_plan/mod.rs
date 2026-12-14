@@ -463,6 +463,8 @@ pub enum PhysNodeKind {
     },
 
     GroupBy {
+        /// Leading-key ordering contract; empty uses the general hash operator.
+        sorted_prefix: Vec<polars_plan::prelude::AExprSorted>,
         inputs: Vec<PhysStream>,
         // Must have the same schema when applied for each input.
         key_per_input: Vec<Vec<ExprIR>>,

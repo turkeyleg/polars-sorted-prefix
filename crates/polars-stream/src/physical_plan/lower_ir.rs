@@ -1300,6 +1300,14 @@ fn lower_ir_inner(
                 .are_keys_sorted_any(input, &keys, expr_arena, input_schema)
                 .is_some();
 
+            let sorted_prefix = (1..keys.len())
+                .rev()
+                .find_map(|n| {
+                    ctx.sortedness
+                        .are_keys_sorted_any(input, &keys[..n], expr_arena, input_schema)
+                })
+                .unwrap_or_default();
+
             return build_group_by_stream(
                 phys_input,
                 &keys,
@@ -1313,6 +1321,7 @@ fn lower_ir_inner(
                 expr_cache,
                 ctx,
                 are_keys_sorted,
+                sorted_prefix,
             );
         },
         IR::Join {
@@ -1943,6 +1952,7 @@ fn lower_ir_inner(
                 expr_cache,
                 ctx,
                 are_keys_sorted,
+                Vec::new(),
             )?;
 
             if options.keep_strategy == UniqueKeepStrategy::None {

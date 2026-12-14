@@ -546,12 +546,14 @@ pub fn phys_props(
             )
         },
         PhysNodeKind::GroupBy {
+            sorted_prefix,
             inputs,
             key_per_input,
             fused_agg_inputs_per_input,
             aggs_per_input,
         } => (
             PhysicalPropsDescription::GroupBy {
+                sorted_prefix_len: (!sorted_prefix.is_empty()).then_some(sorted_prefix.len()),
                 num_inputs: inputs.len(),
                 key_per_input: key_per_input
                     .iter()

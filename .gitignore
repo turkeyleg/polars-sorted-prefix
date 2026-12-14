@@ -25,6 +25,7 @@ profile.json
 .vscode/
 
 # Python
+/.prefix-build/
 *.egg-info
 .coverage
 .hypothesis/

@@ -1229,6 +1229,7 @@ fn to_graph_rec<'a>(
         },
 
         GroupBy {
+            sorted_prefix,
             inputs,
             key_per_input,
             fused_agg_inputs_per_input,
@@ -1356,25 +1357,52 @@ fn to_graph_rec<'a>(
             let grouper = new_hash_grouper(key_schema.clone());
             let output_schema = node.output_schema(0).clone();
             let num_pipelines = ctx.num_pipelines;
-            ctx.add_node_with_metrics(
-                |registry| {
-                    nodes::group_by::GroupByNode::new(
-                        key_schema,
-                        key_selectors_per_input,
-                        reductions_per_input,
-                        grouper,
-                        grouped_reduction_cols,
-                        payload_per_input,
-                        grouped_reductions,
-                        output_schema,
-                        PlRandomState::default(),
-                        num_pipelines,
-                        has_order_sensitive_agg,
-                        registry,
-                    )
-                },
-                key_ports,
-            )
+            if !sorted_prefix.is_empty() {
+                debug_assert_eq!(key_ports.len(), 1);
+                let params = nodes::group_by::GroupByParams {
+                    key_schema,
+                    output_schema,
+                    reductions_per_input,
+                    grouper,
+                    grouped_reduction_cols,
+                    payload_per_input,
+                    grouped_reductions,
+                    has_order_sensitive_agg,
+                };
+                ctx.add_node_with_metrics(
+                    |registry| {
+                        nodes::group_by::SortedPrefixGroupBy::new(
+                            params,
+                            key_selectors_per_input.pop().unwrap(),
+                            sorted_prefix.clone(),
+                            PlRandomState::default(),
+                            num_pipelines,
+                            registry,
+                        )
+                    },
+                    key_ports,
+                )
+            } else {
+                ctx.add_node_with_metrics(
+                    |registry| {
+                        nodes::group_by::GroupByNode::new(
+                            key_schema,
+                            key_selectors_per_input,
+                            reductions_per_input,
+                            grouper,
+                            grouped_reduction_cols,
+                            payload_per_input,
+                            grouped_reductions,
+                            output_schema,
+                            PlRandomState::default(),
+                            num_pipelines,
+                            has_order_sensitive_agg,
+                            registry,
+                        )
+                    },
+                    key_ports,
+                )
+            }
         },
 
         #[cfg(feature = "dynamic_group_by")]

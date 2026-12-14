@@ -35,6 +35,8 @@ pub enum PhysicalPropsDescription {
         offset: usize,
     },
     GroupBy {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sorted_prefix_len: Option<usize>,
         num_inputs: usize,
         key_per_input: Vec<Vec<String>>,
         fused_agg_inputs_per_input: Vec<Vec<String>>,

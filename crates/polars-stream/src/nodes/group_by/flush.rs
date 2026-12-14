@@ -91,6 +91,10 @@ impl Flush {
         }
     }
 
+    pub(super) fn set_seq_offset(&self, offset: u64) {
+        self.shared.next_seq.store(offset, Ordering::Relaxed);
+    }
+
     pub fn is_finished(&self) -> bool {
         self.shared.outputs.is_empty()
             && self.shared.partitions.is_empty()

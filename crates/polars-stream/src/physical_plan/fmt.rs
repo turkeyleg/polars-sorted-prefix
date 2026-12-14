@@ -697,12 +697,20 @@ fn visualize_plan_rec(
             (out, &[][..])
         },
         PhysNodeKind::GroupBy {
+            sorted_prefix,
             inputs,
             key_per_input,
             fused_agg_inputs_per_input,
             aggs_per_input,
         } => {
-            let mut out = String::from("group-by");
+            let mut out = if !sorted_prefix.is_empty() {
+                format!(
+                    "sorted-prefix-group-by\\nprefix length: {}",
+                    sorted_prefix.len()
+                )
+            } else {
+                String::from("group-by")
+            };
             for ((key, fused), aggs) in key_per_input
                 .iter()
                 .zip(fused_agg_inputs_per_input)

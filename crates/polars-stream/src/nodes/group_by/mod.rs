@@ -9,8 +9,13 @@
 //! built a few at a time while the results are sent.
 mod flush;
 mod pre_agg;
+mod prefix_order;
 mod sink;
+mod sorted_prefix;
 mod table;
+pub(crate) use sorted_prefix::SortedPrefixGroupBy;
+
+pub(crate) use self::table::GroupByParams;
 mod tuning;
 
 use std::sync::Arc;
@@ -34,7 +39,7 @@ use tokio::sync::mpsc::channel;
 use self::flush::Flush;
 use self::pre_agg::SplitPreAggs;
 use self::sink::GroupBySink;
-use self::table::{GroupByParams, PartitionTable};
+use self::table::PartitionTable;
 use self::tuning::GroupByTuning;
 use super::{ComputeNode, NodeMemoryUsage};
 use crate::execute::StreamingExecutionState;
@@ -48,6 +53,7 @@ use crate::pipe::{RecvPort, SendPort};
 
 /// Which columns of an input's morsels are kept (and spilled), and how the reductions of
 /// that input read them.
+#[derive(Clone)]
 pub struct InputPayload {
     /// The input columns which must be kept.
     pub stored_cols: Vec<PlSmallStr>,
@@ -151,6 +157,16 @@ enum GroupByState {
     Done,
 }
 
+/// A bounded replay channel per normal sink pipeline. The coordinator owns the
+/// sink until the input phase has drained, so hot tables survive between morsels.
+struct PrefixReplay {
+    senders: Vec<tokio::sync::mpsc::Sender<(usize, crate::morsel::Morsel)>>,
+    coordinator: tokio::task::JoinHandle<(GroupBySink, PolarsResult<()>)>,
+    next_pipeline: usize,
+    frames: usize,
+    rows: usize,
+}
+
 pub struct GroupByNode {
     state: GroupByState,
     params: Arc<GroupByParams>,
@@ -158,6 +174,8 @@ pub struct GroupByNode {
     num_pipelines: usize,
     tuning: GroupByTuning,
     spill_ctx: MostRecentSpillContext,
+    prefix_replay: Option<PrefixReplay>,
+    output_seq_offset: u64,
     estimated_groups: Metric<kind::Sum>,
     actual_groups: Metric<kind::Sum>,
 }
@@ -207,6 +225,8 @@ impl GroupByNode {
             has_order_sensitive_agg,
         };
         Self {
+            prefix_replay: None,
+            output_seq_offset: 0,
             state: GroupByState::Sink(sink),
             params: Arc::new(params),
             num_inputs,
@@ -220,6 +240,99 @@ impl GroupByNode {
                 .new_counter("group_by.estimated_groups", MetricUnit::Unit),
             actual_groups: metrics_registry.new_counter("group_by.actual_groups", MetricUnit::Unit),
         }
+    }
+
+    /// Continue a prefix aggregation using the ordinary spill-capable sink.
+    pub(super) fn add_prefix_pre_agg(&mut self, pre_agg: pre_agg::PreAgg) {
+        let GroupByState::Sink(sink) = &mut self.state else {
+            unreachable!()
+        };
+        sink.add_prefix_pre_agg(pre_agg, &self.params);
+    }
+
+    /// Keep the native parallel hot/cold sink running while this phase drains.
+    pub(super) async fn add_prefix_frame(
+        &mut self,
+        df: DataFrame,
+        state: &StreamingExecutionState,
+    ) -> PolarsResult<()> {
+        if self.prefix_replay.is_none() {
+            let GroupByState::Sink(mut sink) =
+                std::mem::replace(&mut self.state, GroupByState::Done)
+            else {
+                unreachable!()
+            };
+            let (senders, receivers) = (0..self.num_pipelines).map(|_| channel(1)).unzip();
+            let params = self.params.clone();
+            let spill_ctx = self.spill_ctx.clone();
+            let state = state.clone();
+            let coordinator = polars_async::ASYNC.spawn_blocking(move || {
+                let result = polars_async::executor::task_scope(state.task_metrics(), |scope| {
+                    let mut handles = Vec::new();
+                    sink.spawn(scope, receivers, &state, &mut handles, &params, &spill_ctx);
+                    polars_async::ASYNC.block_in_place_on(async move {
+                        for handle in handles {
+                            handle.await?;
+                        }
+                        Ok(())
+                    })
+                });
+                (sink, result)
+            });
+            self.prefix_replay = Some(PrefixReplay {
+                senders,
+                coordinator,
+                next_pipeline: 0,
+                frames: 0,
+                rows: 0,
+            });
+        }
+        // A buffered prefix batch can contain several normal morsels. Keep
+        // those balanced across sink pipelines rather than giving one worker
+        // the whole batch while its peers only receive the read-ahead tail.
+        let morsel_size = crate::morsel::get_ideal_morsel_size().max(1);
+        for offset in (0..df.height()).step_by(morsel_size) {
+            let part = df.slice(offset as i64, morsel_size);
+            let replay = self.prefix_replay.as_mut().unwrap();
+            replay.frames += 1;
+            replay.rows += part.height();
+            let pipeline = replay.next_pipeline;
+            replay.next_pipeline = (pipeline + 1) % replay.senders.len();
+            let morsel = crate::morsel::Morsel::new_unregistered(
+                part,
+                crate::morsel::MorselSeq::default(),
+                crate::morsel::SourceToken::new(),
+            );
+            if replay.senders[pipeline].send((0, morsel)).await.is_err() {
+                self.finish_prefix_replay().await?;
+                return Err(
+                    polars_error::polars_err!(ComputeError: "prefix replay ended before its input was consumed"),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn finish_prefix_replay(&mut self) -> PolarsResult<()> {
+        let Some(replay) = self.prefix_replay.take() else {
+            return Ok(());
+        };
+        // Close every channel before joining the scoped sink tasks.
+        drop(replay.senders);
+        let (sink, result) = replay.coordinator.await.unwrap();
+        self.state = GroupByState::Sink(sink);
+        if polars_config::config().verbose() {
+            eprintln!(
+                "[sorted-prefix-group-by] replayed {} frames ({} rows) through the hash sink",
+                replay.frames, replay.rows
+            );
+        }
+        result
+    }
+
+    pub(super) fn set_output_seq_offset(&mut self, offset: u64) {
+        debug_assert!(matches!(self.state, GroupByState::Sink(_)));
+        self.output_seq_offset = offset;
     }
 
     /// Builds the results once all input is received. With at most one partition per pipeline
@@ -265,7 +378,7 @@ impl GroupByNode {
             let stored = self.store_partitions(batches, &partitioner, state)?;
             (Vec::new(), stored, pre_aggs)
         };
-        Ok(Flush::new(
+        let flush = Flush::new(
             outputs,
             stored,
             pre_aggs,
@@ -273,7 +386,9 @@ impl GroupByNode {
             self.params.clone(),
             reserve_groups,
             actual_groups,
-        ))
+        );
+        flush.set_seq_offset(self.output_seq_offset);
+        Ok(flush)
     }
 
     /// Builds every partition: first from the pre-aggregates, then from the cold frames one batch

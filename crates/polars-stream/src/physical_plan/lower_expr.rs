@@ -844,6 +844,7 @@ fn lower_exprs_with_ctx(
                         ctx.cache,
                         StreamingLowerIRContext::from(&*ctx),
                         false,
+                        Vec::new(),
                     )?;
                     input_streams.insert(group_by_stream);
                 }
@@ -901,6 +902,7 @@ fn lower_exprs_with_ctx(
                         recursive_inputs: None,
                     },
                     false,
+                    Vec::new(),
                 )?;
                 transformed_exprs.push(ctx.expr_arena.add(AExpr::Column(tmp_count_name)));
                 input_streams.insert(stream);
@@ -966,6 +968,7 @@ fn lower_exprs_with_ctx(
                         recursive_inputs: None,
                     },
                     false,
+                    Vec::new(),
                 )?;
 
                 let value = ExprIR::new(
@@ -1036,6 +1039,7 @@ fn lower_exprs_with_ctx(
                     ctx.cache,
                     StreamingLowerIRContext::from(&*ctx),
                     false,
+                    Vec::new(),
                 )?;
 
                 let stream = build_select_stream_with_ctx(
@@ -1133,6 +1137,7 @@ fn lower_exprs_with_ctx(
                     ctx.cache,
                     StreamingLowerIRContext::from(&*ctx),
                     false,
+                    Vec::new(),
                 )?;
 
                 let expr = AExprBuilder::col(idx_name.clone(), ctx.expr_arena)
@@ -2209,6 +2214,7 @@ fn lower_exprs_with_ctx(
                         ctx.cache,
                         StreamingLowerIRContext::from(&*ctx),
                         false,
+                        Vec::new(),
                     )?;
 
                     let len_node = ctx.expr_arena.add(AExpr::Len);
@@ -2722,6 +2728,7 @@ fn lower_exprs_with_ctx(
                     Arc::new(GroupbyOptionsIR::default()),
                     None,
                     GroupByLowerKind::Over,
+                    Vec::new(),
                     ctx.expr_arena,
                     ctx.phys_sm,
                     ctx.cache,

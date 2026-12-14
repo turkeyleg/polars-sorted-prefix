@@ -507,6 +507,19 @@ impl GroupBySink {
         }
     }
 
+    /// Seed a live, unfinalized prefix and then receive the remaining ordinary input.
+    pub(super) fn add_prefix_pre_agg(&mut self, pre_agg: PreAgg, params: &GroupByParams) {
+        let local =
+            self.locals[0].get_or_insert_with(|| LocalSink::new(params, self.hot_table_size));
+        local.add_pre_agg(
+            0,
+            pre_agg.keys,
+            &pre_agg.reduction_idxs,
+            pre_agg.reductions,
+            false,
+        );
+    }
+
     pub fn spawn<'env, 's>(
         &'env mut self,
         scope: &'s TaskScope<'s, 'env>,

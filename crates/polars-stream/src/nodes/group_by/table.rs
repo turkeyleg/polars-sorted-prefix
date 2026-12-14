@@ -145,6 +145,31 @@ impl PartitionTable {
         Ok(())
     }
 
+    /// Move live states into a pre-aggregate, without finalizing means or other reducers.
+    /// Prefix execution has one input, and every reducer has been resized to these groups.
+    pub(super) fn into_prefix_pre_agg(
+        self,
+        prefix: &DataFrame,
+        random_state: polars_core::prelude::PlRandomState,
+    ) -> PolarsResult<super::pre_agg::PreAgg> {
+        let keys = self
+            .grouper
+            .get_keys_in_group_order(&self.params.key_schema);
+        let columns = prefix
+            .columns()
+            .iter()
+            .map(|c| c.new_from_index(0, keys.height()))
+            .chain(keys.columns().iter().cloned())
+            .collect();
+        let keys = DataFrame::new(keys.height(), columns)?;
+        Ok(super::pre_agg::PreAgg {
+            keys: polars_expr::hash_keys::HashKeys::from_df(&keys, random_state, true, false),
+            reduction_idxs: polars_utils::UnitVec::from_slice(&self.params.reductions_per_input[0]),
+            reductions: self.reductions,
+            split: None,
+        })
+    }
+
     /// The keys in group order followed by the finalized reductions. Leaves the table empty.
     pub fn finish(&mut self) -> PolarsResult<DataFrame> {
         let grouper = std::mem::replace(&mut self.grouper, self.params.grouper.new_empty());

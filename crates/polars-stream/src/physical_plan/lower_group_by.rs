@@ -781,6 +781,7 @@ fn try_lower_agg_input_expr(
                 options,
                 None,
                 GroupByLowerKind::Groups,
+                Vec::new(),
                 expr_arena,
                 phys_sm,
                 expr_cache,
@@ -898,6 +899,7 @@ pub fn try_build_streaming_group_by(
     options: Arc<GroupbyOptionsIR>,
     apply: Option<PlanCallback<DataFrame, DataFrame>>,
     gbl_kind: GroupByLowerKind,
+    sorted_prefix: Vec<AExprSorted>,
     expr_arena: &mut Arena<AExpr>,
     phys_sm: &mut DenseSlotMap<PhysNodeKey, PhysNode>,
     expr_cache: &mut ExprCache,
@@ -950,9 +952,13 @@ pub fn try_build_streaming_group_by(
     let mut trans_agg_exprs = Vec::new();
     let mut trans_keys = Vec::new();
     let mut trans_output_exprs = Vec::new();
-    for key in keys {
+    let mut canonical_prefix = Vec::new();
+    for (key_idx, key) in keys.iter().enumerate() {
         let key_id = canonical_exprs.resolve(key.node(), expr_arena);
-        key_ids.insert(key_id);
+        let is_new_key = key_ids.insert(key_id);
+        if key_idx < sorted_prefix.len() && is_new_key {
+            canonical_prefix.push(sorted_prefix[key_idx]);
+        }
         let key_name = uniq_input_names
             .entry(key_id)
             .or_insert_with(|| {
@@ -1165,6 +1171,7 @@ pub fn try_build_streaming_group_by(
         fused_agg_inputs_per_input.push(fused_agg_inputs);
         aggs_per_input.push(aggs_with_elementwise_inputs);
     }
+    let only_elementwise_inputs = other_agg_input_streams.is_empty();
     for (_input_id, (stream, aggs)) in other_agg_input_streams {
         let this_input_schema = stream.output_schema(phys_sm);
         let exprs = [trans_keys.as_slice(), aggs.as_slice()].concat();
@@ -1177,9 +1184,37 @@ pub fn try_build_streaming_group_by(
     }
     let group_by_output_schema = Arc::new(group_by_output_schema);
 
+    // These reductions have fixed state per group and do not depend on row order.
+    // Non-elementwise inputs can reorder rows, so sortedness of the source alone
+    // is insufficient for those streams. The native hash sink retains spill support.
+    let sorted_prefix = if !maintain_order
+        && matches!(gbl_kind, GroupByLowerKind::Groups)
+        && only_elementwise_inputs
+        && inputs.len() == 1
+        && !canonical_prefix.is_empty()
+        && canonical_prefix.len() < trans_keys.len()
+        && aggs_per_input.iter().flatten().all(|agg| {
+            matches!(
+                expr_arena.get(agg.node()),
+                AExpr::Len
+                    | AExpr::Agg(
+                        IRAggExpr::Mean(_)
+                            | IRAggExpr::Count { .. }
+                            | IRAggExpr::Sum { .. }
+                            | IRAggExpr::Min { .. }
+                            | IRAggExpr::Max { .. }
+                    )
+            )
+        }) {
+        canonical_prefix
+    } else {
+        Vec::new()
+    };
+
     let agg_node = phys_sm.insert(PhysNode::new(
         group_by_output_schema,
         PhysNodeKind::GroupBy {
+            sorted_prefix,
             inputs,
             key_per_input,
             fused_agg_inputs_per_input,
@@ -1447,6 +1482,7 @@ pub fn build_group_by_stream(
     expr_cache: &mut ExprCache,
     ctx: StreamingLowerIRContext<'_>,
     are_keys_sorted: bool,
+    sorted_prefix: Vec<AExprSorted>,
 ) -> PolarsResult<PhysStream> {
     'build_streaming_group_by: {
         // Fallback to in-mem for objects. Otherwise we get an error in CI:
@@ -1536,6 +1572,7 @@ pub fn build_group_by_stream(
             options.clone(),
             apply.clone(),
             GroupByLowerKind::Groups,
+            sorted_prefix,
             expr_arena,
             phys_sm,
             expr_cache,

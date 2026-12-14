@@ -36,6 +36,7 @@ rayon = { workspace = true }
 tokio = { workspace = true, optional = true }
 
 [dev-dependencies]
+polars-ooc = { workspace = true }
 bytes = { workspace = true }
 polars-descriptions = { workspace = true }
 serde_json = { workspace = true }

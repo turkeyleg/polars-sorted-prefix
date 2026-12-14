@@ -1,3 +1,7 @@
+> **Experimental sorted-prefix streaming group-by** · [Build and verify the Python wheels](PREFIX_WHEEL.md)
+>
+> Independent prototype based on [Polars](https://github.com/pola-rs/polars) at ee5f3e7b6d. The sorted-prefix changes and wheel helper were developed with OpenAI Codex.
+
 <h1 align="center">
   <a href="https://pola.rs">
     <img src="https://raw.githubusercontent.com/pola-rs/polars-static/master/banner/polars_github_banner.svg" alt="Polars logo">

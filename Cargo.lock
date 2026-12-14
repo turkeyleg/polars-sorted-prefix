@@ -3376,6 +3376,7 @@ dependencies = [
  "polars-json",
  "polars-mem-engine",
  "polars-observer",
+ "polars-ooc",
  "polars-ops",
  "polars-plan",
  "polars-stream",
